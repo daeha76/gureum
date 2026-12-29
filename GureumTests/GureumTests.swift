@@ -34,12 +34,6 @@ private final class SpyInputModeIndicator: InputModeIndicator {
   func hide() {
     visible = nil
   }
-
-  func reset() {
-    shown = []
-    held = []
-    visible = nil
-  }
 }
 
 class GureumTests: XCTestCase {
@@ -129,6 +123,9 @@ class GureumTests: XCTestCase {
     _ = receiver.input(event: .changeLayout(.toggleByRightKey, true), client: app.client)
     _ = receiver.input(event: .changeLayout(.toggleByRightKey, true), client: app.client)
     XCTAssertEqual([.romanLowercase, .hangul], spy.shown)
+    XCTAssertEqual(
+      .romanUppercase,
+      InputModeKind(inputMode: "org.youknowone.inputmethod.Gureum.qwerty", modifiers: .capsLock))
 
     // 우측 키가 아닌 전환에서는 표시하지 않는다.
     _ = receiver.input(event: .changeLayout(.toggle, true), client: app.client)
@@ -152,8 +149,8 @@ class GureumTests: XCTestCase {
         client: app.client)
     }
     func flags(_ changed: NSEvent.ModifierFlags, _ modifiers: NSEvent.ModifierFlags) {
-      app.controller.updateLetterCaseIndicator(
-        changed: changed, modifiers: modifiers, capsLockPressed: false, client: app.client)
+      app.controller.updateShiftIndicator(
+        changed: changed, modifiers: modifiers, client: app.client)
     }
 
     setMode("qwerty")
@@ -178,7 +175,7 @@ class GureumTests: XCTestCase {
     XCTAssertNil(spy.visible)
   }
 
-  func testInputModeIndicatorByCapsLock() {
+  func testInputModeIndicatorIgnoresCapsLock() {
     let original = InputMethodServer.shared.modeIndicator
     let spy = SpyInputModeIndicator()
     InputMethodServer.shared.modeIndicator = spy
@@ -190,11 +187,6 @@ class GureumTests: XCTestCase {
     }
 
     let app = moderate
-    func setMode(_ name: String) {
-      app.controller.setValue(
-        "org.youknowone.inputmethod.Gureum." + name, forTag: kTextServiceInputModePropertyTag,
-        client: app.client)
-    }
     func press(_ keyCode: KeyCode, _ modifiers: NSEvent.ModifierFlags) {
       let event = NSEvent.keyEvent(
         with: .flagsChanged, location: .zero, modifierFlags: modifiers, timestamp: 0,
@@ -203,66 +195,46 @@ class GureumTests: XCTestCase {
       _ = app.controller.handle(event, client: app.client)
     }
 
-    setMode("qwerty")
-    press(.capsLock, .capsLock)
-    XCTAssertEqual([.romanUppercase], spy.shown)
-    press(.capsLock, [])
-    XCTAssertEqual([.romanUppercase, .romanLowercase], spy.shown)
-    XCTAssertEqual([false, false], spy.held)
-
-    // 다른 앱으로 옮기면 숨긴다.
-    app.controller.hideLetterCaseIndicator()
-    XCTAssertNil(spy.visible)
-
-    // Shift를 누른 채 Caps Lock을 끄면 Shift를 뗄 때까지 대문자이다.
-    press(.capsLock, [.shift, .capsLock])
-    press(.capsLock, .shift)
-    XCTAssertEqual(.romanUppercase, spy.visible)
-    XCTAssertEqual(true, spy.held.last)
-    press(.shift, [])
-    XCTAssertEqual(.romanLowercase, spy.visible)
-
-    // 이미 켜져 있던 Caps Lock은 다른 키를 누르거나 뗄 때 표시하지 않고, 끌 때는 표시한다.
-    spy.reset()
-    app.controller.lastFlags = []
-    press(.command, .capsLock)
-    app.controller.lastFlags = []
-    press(.shift, [.shift, .capsLock])
-    XCTAssertEqual([], spy.shown)
-    app.controller.lastFlags = []
-    press(.capsLock, [])
-    XCTAssertEqual([.romanLowercase], spy.shown)
-
-    // 조합 키, 언어 전환 설정, 한글 상태, 표시 끄기에서는 표시하지 않는다.
-    spy.reset()
-    for modifier: NSEvent.ModifierFlags in [.command, .control, .option] {
-      press(.capsLock, [.capsLock, modifier])
+    // Caps Lock은 macOS가 직접 표시하므로 겹쳐 표시하지 않는다.
+    for mode in ["qwerty", "han2"] {
+      app.controller.setValue(
+        "org.youknowone.inputmethod.Gureum." + mode, forTag: kTextServiceInputModePropertyTag,
+        client: app.client)
+      press(.capsLock, .capsLock)
+      press(.shift, [.shift, .capsLock])
+      press(.shift, .capsLock)
+      press(.capsLock, [])
     }
-    Configuration.shared.enableCapslockToToggleInputMode = true
-    press(.capsLock, .capsLock)
-    press(.capsLock, [])
-    Configuration.shared.enableCapslockToToggleInputMode = false
-    setMode("han2")
-    press(.capsLock, .capsLock)
-    press(.capsLock, [])
-    setMode("qwerty")
-    Configuration.shared.showsInputModeIndicator = false
-    press(.capsLock, .capsLock)
-    press(.capsLock, [])
     XCTAssertEqual([], spy.shown)
+
+    // Shift 표시는 비활성화할 때 숨긴다.
+    app.controller.setValue(
+      "org.youknowone.inputmethod.Gureum.qwerty", forTag: kTextServiceInputModePropertyTag,
+      client: app.client)
+    press(.shift, .shift)
+    XCTAssertEqual(.romanUppercase, spy.visible)
+    XCTAssertEqual([true], spy.held)
+    app.controller.hideShiftIndicator()
+    XCTAssertNil(spy.visible)
   }
 
   func testInputModeIndicatorOrigin() {
     let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
-    let size = NSSize(width: 26, height: 22)
-    func origin(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+    let size = NSSize(width: 30, height: 23)
+    func origin(_ x: CGFloat, _ y: CGFloat, capsLock: Bool = false) -> NSPoint {
       CaretInputModeIndicator.origin(
-        caret: NSRect(x: x, y: y, width: 0, height: 16), size: size, visibleFrame: screen)
+        caret: NSRect(x: x, y: y, width: 0, height: 16), size: size, visibleFrame: screen,
+        avoidsCapsLock: capsLock)
     }
-    XCTAssertEqual(NSPoint(x: 104, y: 374), origin(100, 400))
-    // 화면 아래쪽에서는 커서 위로, 오른쪽 끝에서는 화면 안으로
-    XCTAssertEqual(NSPoint(x: 104, y: 30), origin(100, 10))
-    XCTAssertEqual(NSPoint(x: 974, y: 374), origin(995, 400))
+    // 커서 바로 아래 가운데
+    XCTAssertEqual(NSPoint(x: 85, y: 373), origin(100, 400))
+    // 화면 아래쪽에서는 커서 위로, 좌우 끝에서는 화면 안으로
+    XCTAssertEqual(NSPoint(x: 85, y: 30), origin(100, 10))
+    XCTAssertEqual(NSPoint(x: 0, y: 373), origin(5, 400))
+    XCTAssertEqual(NSPoint(x: 970, y: 373), origin(995, 400))
+    // Caps Lock이 켜져 있으면 macOS 표시 옆으로, 오른쪽 자리가 없으면 왼쪽으로
+    XCTAssertEqual(NSPoint(x: 119, y: 373), origin(100, 400, capsLock: true))
+    XCTAssertEqual(NSPoint(x: 936, y: 373), origin(985, 400, capsLock: true))
   }
 
   func testLayoutChangeCommit() {

@@ -25,39 +25,39 @@ enum InputModeKind: Equatable {
   }
 }
 
-/// 배지의 모양. 모드별 생김새는 여기에서만 정한다.
-struct InputModeBadgeStyle {
-  let label: String
-  let font: NSFont
-  let size: NSSize
-  let background: NSColor
+/// 배지의 모양. macOS가 커서에 붙이는 Caps Lock 표시와 어울리게 맞추며, 여기에서만 정한다.
+enum InputModeBadgeStyle {
+  static let size = NSSize(width: 30, height: 23)
+  static let foreground = NSColor.white
+  /// 커서와 배지 사이의 세로 간격
+  static let caretGap: CGFloat = 4
+  /// Caps Lock이 켜져 있을 때 macOS 표시를 피해 옆으로 옮기는 거리
+  static let capsLockOffset: CGFloat = 34
+  static let fadeInDuration: TimeInterval = 0.1
+  static let fadeOutDuration: TimeInterval = 0.2
 
-  init(_ kind: InputModeKind) {
-    switch kind {
-    case .hangul:
-      label = "한"
-      font = .systemFont(ofSize: 13, weight: .semibold)
-      size = NSSize(width: 26, height: 22)
-      background = Self.accent
-    case .romanLowercase:
-      label = "a"
-      font = .systemFont(ofSize: 13, weight: .medium)
-      size = NSSize(width: 22, height: 20)
-      background = .darkGray
-    case .romanUppercase:
-      // 소문자보다 크고 굵게 하여 대문자임이 바로 느껴지게 한다.
-      label = "A"
-      font = .systemFont(ofSize: 19, weight: .heavy)
-      size = NSSize(width: 30, height: 28)
-      background = Self.accent
-    }
-  }
-
-  private static var accent: NSColor {
+  static var background: NSColor {
     if #available(macOS 10.14, *) {
       return .controlAccentColor
     } else {
       return .alternateSelectedControlColor
+    }
+  }
+
+  /// 대문자는 소문자보다 크고 굵게 하여 바로 구분되게 한다.
+  static func font(_ kind: InputModeKind) -> NSFont {
+    switch kind {
+    case .hangul: return .systemFont(ofSize: 13, weight: .medium)
+    case .romanLowercase: return .systemFont(ofSize: 14, weight: .medium)
+    case .romanUppercase: return .systemFont(ofSize: 16, weight: .bold)
+    }
+  }
+
+  static func label(_ kind: InputModeKind) -> String {
+    switch kind {
+    case .hangul: return "한"
+    case .romanLowercase: return "a"
+    case .romanUppercase: return "A"
     }
   }
 }
@@ -72,11 +72,11 @@ protocol InputModeIndicator: AnyObject {
 /// 텍스트 커서 옆에 작은 배지를 띄우는 표시기.
 final class CaretInputModeIndicator: InputModeIndicator {
   private static let duration: TimeInterval = 0.8
-  private static let fadeDuration: TimeInterval = 0.15
   /// 앱이 글자를 반영한 뒤의 커서 위치를 얻기 위한 지연 시간
   private static let caretDelay: TimeInterval = 0.03
 
-  private lazy var badge = InputModeBadgeView(frame: .zero)
+  private lazy var badge = InputModeBadgeView(
+    frame: NSRect(origin: .zero, size: InputModeBadgeStyle.size))
   private lazy var panel: NSPanel = makePanel()
   /// 새로 표시하거나 숨길 때마다 바뀌어, 이전에 예약된 작업을 무효로 만든다.
   private var generation = 0
@@ -110,19 +110,17 @@ final class CaretInputModeIndicator: InputModeIndicator {
       return
     }
 
-    let style = InputModeBadgeStyle(kind)
-    badge.style = style
+    badge.kind = kind
     panel.level = NSWindow.Level(rawValue: Int(client.windowLevel()) + 1)
-    panel.setFrame(
-      NSRect(
-        origin: Self.origin(caret: caret, size: style.size, visibleFrame: screen.visibleFrame),
-        size: style.size),
-      display: true)
-    NSAnimationContext.runAnimationGroup { context in
-      context.duration = 0
-      panel.animator().alphaValue = 1
+    panel.setFrameOrigin(
+      Self.origin(
+        caret: caret, size: InputModeBadgeStyle.size, visibleFrame: screen.visibleFrame,
+        avoidsCapsLock: NSEvent.modifierFlags.contains(.capsLock)))
+    if !panel.isVisible {
+      setAlpha(0, duration: 0)
+      panel.orderFrontRegardless()
     }
-    panel.orderFrontRegardless()
+    setAlpha(1, duration: InputModeBadgeStyle.fadeInDuration)
 
     guard !held else { return }
     let current = generation
@@ -134,25 +132,39 @@ final class CaretInputModeIndicator: InputModeIndicator {
 
   private func fadeOut() {
     let current = generation
-    NSAnimationContext.runAnimationGroup(
-      { context in
-        context.duration = Self.fadeDuration
-        panel.animator().alphaValue = 0
-      },
-      completionHandler: { [weak self] in
-        guard let self = self, self.generation == current else { return }
-        self.panel.orderOut(nil)
-      })
+    setAlpha(0, duration: InputModeBadgeStyle.fadeOutDuration) { [weak self] in
+      guard let self = self, self.generation == current else { return }
+      self.panel.orderOut(nil)
+    }
   }
 
-  /// 기본은 커서 오른쪽 아래. 화면 아래로 벗어나면 커서 위로 옮긴다.
-  static func origin(caret: NSRect, size: NSSize, visibleFrame: NSRect) -> NSPoint {
-    let gap: CGFloat = 4
-    var y = caret.minY - gap - size.height
+  /// '동작 줄이기'가 켜져 있으면 바로 바꾼다.
+  private func setAlpha(
+    _ alpha: CGFloat, duration: TimeInterval, completion: (() -> Void)? = nil
+  ) {
+    let reducesMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    NSAnimationContext.runAnimationGroup(
+      { context in
+        context.duration = reducesMotion ? 0 : duration
+        panel.animator().alphaValue = alpha
+      }, completionHandler: completion)
+  }
+
+  /// 기본은 커서 바로 아래 가운데. 화면 아래로 벗어나면 커서 위로, 좌우로 벗어나면 화면 안으로 옮긴다.
+  /// - Parameter avoidsCapsLock: 같은 자리에 뜨는 macOS의 Caps Lock 표시를 피해 옆에 둘지 여부.
+  static func origin(
+    caret: NSRect, size: NSSize, visibleFrame: NSRect, avoidsCapsLock: Bool
+  ) -> NSPoint {
+    var y = caret.minY - InputModeBadgeStyle.caretGap - size.height
     if y < visibleFrame.minY {
-      y = caret.maxY + gap
+      y = caret.maxY + InputModeBadgeStyle.caretGap
     }
-    let x = max(visibleFrame.minX, min(caret.minX + gap, visibleFrame.maxX - size.width))
+    let maxX = visibleFrame.maxX - size.width
+    var x = max(visibleFrame.minX, min(caret.midX - size.width / 2, maxX))
+    if avoidsCapsLock {
+      let offset = InputModeBadgeStyle.capsLockOffset
+      x += x + offset <= maxX ? offset : -offset
+    }
     return NSPoint(x: x, y: y)
   }
 
@@ -163,7 +175,9 @@ final class CaretInputModeIndicator: InputModeIndicator {
     panel.contentView = badge
     panel.isOpaque = false
     panel.backgroundColor = .clear
-    panel.hasShadow = true
+    panel.hasShadow = false
+    // 입력을 시작하면 바로 사라지도록 시스템의 창 애니메이션을 끈다.
+    panel.animationBehavior = .none
     panel.hidesOnDeactivate = false
     panel.ignoresMouseEvents = true
     panel.isReleasedWhenClosed = false
@@ -172,20 +186,26 @@ final class CaretInputModeIndicator: InputModeIndicator {
   }
 }
 
-private final class InputModeBadgeView: NSView {
-  var style = InputModeBadgeStyle(.hangul) {
+final class InputModeBadgeView: NSView {
+  var kind = InputModeKind.hangul {
     didSet { needsDisplay = true }
   }
 
   override func draw(_: NSRect) {
-    style.background.setFill()
-    NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    let radius = bounds.height / 2
+    InputModeBadgeStyle.background.setFill()
+    NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
 
-    let text = NSAttributedString(
-      string: style.label,
-      attributes: [.font: style.font, .foregroundColor: NSColor.white])
-    let textSize = text.size()
-    text.draw(
-      at: NSPoint(x: bounds.midX - textSize.width / 2, y: bounds.midY - textSize.height / 2))
+    guard let context = NSGraphicsContext.current?.cgContext else { return }
+    let line = CTLineCreateWithAttributedString(
+      NSAttributedString(
+        string: InputModeBadgeStyle.label(kind),
+        attributes: [
+          .font: InputModeBadgeStyle.font(kind), .foregroundColor: InputModeBadgeStyle.foreground,
+        ]))
+    // 줄 높이가 아니라 실제 글자 모양을 기준으로 가운데에 놓는다.
+    let glyph = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    context.textPosition = CGPoint(x: bounds.midX - glyph.midX, y: bounds.midY - glyph.midY)
+    CTLineDraw(line, context)
   }
 }
