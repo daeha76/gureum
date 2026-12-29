@@ -57,6 +57,8 @@ public class InputController: IMKInputController {
   var updating = false
   /// Shift를 누르고 있어 대문자 표시가 떠 있는 상태
   private var showsShiftIndicator = false
+  /// Caps Lock으로 바뀐 대소문자를 표시한 적이 있어, 비활성화할 때 숨겨야 하는 상태
+  private var showsCapsLockIndicator = false
 
   override init!(server: IMKServer, delegate: Any!, client inputClient: Any) {
     super.init(server: server, delegate: delegate, client: inputClient)
@@ -91,29 +93,49 @@ public class InputController: IMKInputController {
     #endif
   }
 
-  /// 로마자 상태에서 Shift를 누르는 동안 대문자를, 떼면 소문자를 표시한다.
-  func updateShiftIndicator(
-    changed: NSEvent.ModifierFlags, modifiers: NSEvent.ModifierFlags, client: IMKTextInput
+  /// 로마자 상태에서 Shift나 Caps Lock으로 대소문자가 바뀌면 표시한다.
+  ///
+  /// Shift는 누르는 동안 대문자를 계속 표시하고, Caps Lock은 켜고 끌 때 잠깐 표시한다.
+  /// - Parameter capsLockPressed: 이번에 눌린 키가 Caps Lock인지 여부. 새 컨트롤러의 `lastFlags`는
+  ///   비어 있어, 이미 켜져 있던 Caps Lock도 `changed`에 들어올 수 있으므로 따로 받는다.
+  func updateLetterCaseIndicator(
+    changed: NSEvent.ModifierFlags, modifiers: NSEvent.ModifierFlags, capsLockPressed: Bool,
+    client: IMKTextInput
   ) {
     let indicator = InputMethodServer.shared.modeIndicator
-    let pressed = modifiers.contains(.shift)
-    // Caps Lock이 켜져 있으면 Shift를 눌러도 대소문자가 바뀌지 않는다.
     let available =
       Configuration.shared.showsInputModeIndicator
       && receiver.composer.delegate is RomanComposer
-      && modifiers.isDisjoint(with: [.command, .control, .option, .capsLock])
+      && modifiers.isDisjoint(with: [.command, .control, .option])
+    // Caps Lock이 켜져 있으면 Shift를 눌러도 대소문자가 바뀌지 않는다.
+    let shiftAvailable = available && !modifiers.contains(.capsLock)
+    let shiftPressed = modifiers.contains(.shift)
 
-    if available, pressed, changed.contains(.shift) {
+    if capsLockPressed, available, !Configuration.shared.enableCapslockToToggleInputMode {
+      showsShiftIndicator = shiftAvailable && shiftPressed
+      showsCapsLockIndicator = !showsShiftIndicator
+      indicator.show(
+        InputModeKind(inputMode: receiver.composer.inputMode, modifiers: modifiers),
+        held: showsShiftIndicator, client: client)
+    } else if shiftAvailable, shiftPressed, changed.contains(.shift) {
       showsShiftIndicator = true
       indicator.show(.romanUppercase, held: true, client: client)
-    } else if showsShiftIndicator, !available || !pressed {
+    } else if showsShiftIndicator, !shiftAvailable || !shiftPressed {
       showsShiftIndicator = false
-      if available {
+      if shiftAvailable {
         indicator.show(.romanLowercase, held: false, client: client)
       } else {
         indicator.hide()
       }
     }
+  }
+
+  /// 비활성화될 때 남아 있는 대소문자 표시를 숨긴다.
+  func hideLetterCaseIndicator() {
+    guard showsShiftIndicator || showsCapsLockIndicator else { return }
+    showsShiftIndicator = false
+    showsCapsLockIndicator = false
+    InputMethodServer.shared.modeIndicator.hide()
   }
 
   #if DEBUG
@@ -196,7 +218,9 @@ extension InputController {  // IMKServerInputHandleEvent
         event, -1, event.modifierFlags.rawValue, client.bundleIdentifier() ?? "(no client bundle)")
       let changed = lastFlags.symmetricDifference(event.modifierFlags)
       lastFlags = event.modifierFlags
-      updateShiftIndicator(changed: changed, modifiers: lastFlags, client: client)
+      updateLetterCaseIndicator(
+        changed: changed, modifiers: lastFlags,
+        capsLockPressed: Int(event.keyCode) == KeyCode.capsLock.rawValue, client: client)
 
       if changed.contains(.capsLock), Configuration.shared.enableCapslockToToggleInputMode {
         if InputMethodServer.shared.io.capsLockTriggered {
@@ -256,10 +280,7 @@ extension InputController {  // IMKStateSetting
     dlog(true, "server deactivating")
     // 다른 앱으로 옮긴 뒤 Shift를 떼면 알 수 없으므로 여기서 정리한다.
     lastFlags.remove(.shift)
-    if showsShiftIndicator {
-      showsShiftIndicator = false
-      InputMethodServer.shared.modeIndicator.hide()
-    }
+    hideLetterCaseIndicator()
     if responds(to: #selector(commitComposition(_:))) {
       self.commitComposition(sender)
     }

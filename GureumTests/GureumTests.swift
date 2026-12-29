@@ -22,14 +22,22 @@ extension NSUserNotificationCenter {
 
 private final class SpyInputModeIndicator: InputModeIndicator {
   var shown: [InputModeKind] = []
+  var held: [Bool] = []
   var visible: InputModeKind?
 
-  func show(_ kind: InputModeKind, held _: Bool, client _: IMKTextInput) {
+  func show(_ kind: InputModeKind, held: Bool, client _: IMKTextInput) {
     shown.append(kind)
+    self.held.append(held)
     visible = kind
   }
 
   func hide() {
+    visible = nil
+  }
+
+  func reset() {
+    shown = []
+    held = []
     visible = nil
   }
 }
@@ -144,8 +152,8 @@ class GureumTests: XCTestCase {
         client: app.client)
     }
     func flags(_ changed: NSEvent.ModifierFlags, _ modifiers: NSEvent.ModifierFlags) {
-      app.controller.updateShiftIndicator(
-        changed: changed, modifiers: modifiers, client: app.client)
+      app.controller.updateLetterCaseIndicator(
+        changed: changed, modifiers: modifiers, capsLockPressed: false, client: app.client)
     }
 
     setMode("qwerty")
@@ -168,6 +176,80 @@ class GureumTests: XCTestCase {
     setMode("han2")
     flags(.shift, .shift)
     XCTAssertNil(spy.visible)
+  }
+
+  func testInputModeIndicatorByCapsLock() {
+    let original = InputMethodServer.shared.modeIndicator
+    let spy = SpyInputModeIndicator()
+    InputMethodServer.shared.modeIndicator = spy
+    let capsLockToggles = Configuration.shared.enableCapslockToToggleInputMode
+    Configuration.shared.enableCapslockToToggleInputMode = false
+    defer {
+      InputMethodServer.shared.modeIndicator = original
+      Configuration.shared.enableCapslockToToggleInputMode = capsLockToggles
+    }
+
+    let app = moderate
+    func setMode(_ name: String) {
+      app.controller.setValue(
+        "org.youknowone.inputmethod.Gureum." + name, forTag: kTextServiceInputModePropertyTag,
+        client: app.client)
+    }
+    func press(_ keyCode: KeyCode, _ modifiers: NSEvent.ModifierFlags) {
+      let event = NSEvent.keyEvent(
+        with: .flagsChanged, location: .zero, modifierFlags: modifiers, timestamp: 0,
+        windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+        isARepeat: false, keyCode: UInt16(keyCode.rawValue))!
+      _ = app.controller.handle(event, client: app.client)
+    }
+
+    setMode("qwerty")
+    press(.capsLock, .capsLock)
+    XCTAssertEqual([.romanUppercase], spy.shown)
+    press(.capsLock, [])
+    XCTAssertEqual([.romanUppercase, .romanLowercase], spy.shown)
+    XCTAssertEqual([false, false], spy.held)
+
+    // 다른 앱으로 옮기면 숨긴다.
+    app.controller.hideLetterCaseIndicator()
+    XCTAssertNil(spy.visible)
+
+    // Shift를 누른 채 Caps Lock을 끄면 Shift를 뗄 때까지 대문자이다.
+    press(.capsLock, [.shift, .capsLock])
+    press(.capsLock, .shift)
+    XCTAssertEqual(.romanUppercase, spy.visible)
+    XCTAssertEqual(true, spy.held.last)
+    press(.shift, [])
+    XCTAssertEqual(.romanLowercase, spy.visible)
+
+    // 이미 켜져 있던 Caps Lock은 다른 키를 누르거나 뗄 때 표시하지 않고, 끌 때는 표시한다.
+    spy.reset()
+    app.controller.lastFlags = []
+    press(.command, .capsLock)
+    app.controller.lastFlags = []
+    press(.shift, [.shift, .capsLock])
+    XCTAssertEqual([], spy.shown)
+    app.controller.lastFlags = []
+    press(.capsLock, [])
+    XCTAssertEqual([.romanLowercase], spy.shown)
+
+    // 조합 키, 언어 전환 설정, 한글 상태, 표시 끄기에서는 표시하지 않는다.
+    spy.reset()
+    for modifier: NSEvent.ModifierFlags in [.command, .control, .option] {
+      press(.capsLock, [.capsLock, modifier])
+    }
+    Configuration.shared.enableCapslockToToggleInputMode = true
+    press(.capsLock, .capsLock)
+    press(.capsLock, [])
+    Configuration.shared.enableCapslockToToggleInputMode = false
+    setMode("han2")
+    press(.capsLock, .capsLock)
+    press(.capsLock, [])
+    setMode("qwerty")
+    Configuration.shared.showsInputModeIndicator = false
+    press(.capsLock, .capsLock)
+    press(.capsLock, [])
+    XCTAssertEqual([], spy.shown)
   }
 
   func testInputModeIndicatorOrigin() {
