@@ -133,6 +133,11 @@ public class InputReceiver: InputTextDelegate {
           commitCompositionEvent(sender)
           if case .layout(let mode) = result.action, layout != .toggleByCapsLock {
             (sender as IMKTextInput).selectMode(mode)
+            if layout.showsIndicator, Configuration.shared.showsInputModeIndicator {
+              InputMethodServer.shared.modeIndicator.show(
+                InputModeKind(inputMode: mode, modifiers: controller.lastFlags), held: false,
+                client: sender)
+            }
           }
         } else {
           updateComposition()  // 조합 중인 문자 반영

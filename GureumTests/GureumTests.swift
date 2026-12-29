@@ -20,6 +20,20 @@ extension NSUserNotificationCenter {
   }
 }
 
+private final class SpyInputModeIndicator: InputModeIndicator {
+  var shown: [InputModeKind] = []
+  var visible: InputModeKind?
+
+  func show(_ kind: InputModeKind, held _: Bool, client _: IMKTextInput) {
+    shown.append(kind)
+    visible = kind
+  }
+
+  func hide() {
+    visible = nil
+  }
+}
+
 class GureumTests: XCTestCase {
   static let domainName = "org.youknowone.Gureum.test"
   lazy var moderate: VirtualApp = ModerateApp()
@@ -90,6 +104,83 @@ class GureumTests: XCTestCase {
       app.inputText(" ", key: .space, modifiers: .shift)
       XCTAssertEqual("", app.client.string, "buffer: \(app.client.string), app: \(app)")
     }
+  }
+
+  func testInputModeIndicatorByRightKey() {
+    let original = InputMethodServer.shared.modeIndicator
+    let spy = SpyInputModeIndicator()
+    InputMethodServer.shared.modeIndicator = spy
+    defer { InputMethodServer.shared.modeIndicator = original }
+
+    let app = moderate
+    app.controller.setValue(
+      "org.youknowone.inputmethod.Gureum.han2", forTag: kTextServiceInputModePropertyTag,
+      client: app.client)
+    let receiver = app.controller.receiver!
+
+    _ = receiver.input(event: .changeLayout(.toggleByRightKey, true), client: app.client)
+    _ = receiver.input(event: .changeLayout(.toggleByRightKey, true), client: app.client)
+    XCTAssertEqual([.romanLowercase, .hangul], spy.shown)
+
+    // 우측 키가 아닌 전환에서는 표시하지 않는다.
+    _ = receiver.input(event: .changeLayout(.toggle, true), client: app.client)
+    XCTAssertEqual(2, spy.shown.count)
+
+    Configuration.shared.showsInputModeIndicator = false
+    _ = receiver.input(event: .changeLayout(.toggleByRightKey, true), client: app.client)
+    XCTAssertEqual(2, spy.shown.count)
+  }
+
+  func testInputModeIndicatorByShift() {
+    let original = InputMethodServer.shared.modeIndicator
+    let spy = SpyInputModeIndicator()
+    InputMethodServer.shared.modeIndicator = spy
+    defer { InputMethodServer.shared.modeIndicator = original }
+
+    let app = moderate
+    func setMode(_ name: String) {
+      app.controller.setValue(
+        "org.youknowone.inputmethod.Gureum." + name, forTag: kTextServiceInputModePropertyTag,
+        client: app.client)
+    }
+    func flags(_ changed: NSEvent.ModifierFlags, _ modifiers: NSEvent.ModifierFlags) {
+      app.controller.updateShiftIndicator(
+        changed: changed, modifiers: modifiers, client: app.client)
+    }
+
+    setMode("qwerty")
+    flags(.shift, .shift)
+    XCTAssertEqual(.romanUppercase, spy.visible)
+    flags(.shift, [])
+    XCTAssertEqual(.romanLowercase, spy.visible)
+
+    // Shift를 누른 채 다른 조합 키를 누르면 단축키로 보고 숨긴다.
+    flags(.shift, .shift)
+    flags(.command, [.shift, .command])
+    XCTAssertNil(spy.visible)
+    flags(.command, .shift)
+    flags(.shift, [])
+    XCTAssertNil(spy.visible)
+
+    // Caps Lock이 켜져 있거나 한글 상태이면 표시하지 않는다.
+    flags(.shift, [.shift, .capsLock])
+    XCTAssertNil(spy.visible)
+    setMode("han2")
+    flags(.shift, .shift)
+    XCTAssertNil(spy.visible)
+  }
+
+  func testInputModeIndicatorOrigin() {
+    let screen = NSRect(x: 0, y: 0, width: 1000, height: 800)
+    let size = NSSize(width: 26, height: 22)
+    func origin(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+      CaretInputModeIndicator.origin(
+        caret: NSRect(x: x, y: y, width: 0, height: 16), size: size, visibleFrame: screen)
+    }
+    XCTAssertEqual(NSPoint(x: 104, y: 374), origin(100, 400))
+    // 화면 아래쪽에서는 커서 위로, 오른쪽 끝에서는 화면 안으로
+    XCTAssertEqual(NSPoint(x: 104, y: 30), origin(100, 10))
+    XCTAssertEqual(NSPoint(x: 974, y: 374), origin(995, 400))
   }
 
   func testLayoutChangeCommit() {

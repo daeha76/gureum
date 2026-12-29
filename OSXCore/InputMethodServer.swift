@@ -160,6 +160,8 @@ public class InputMethodServer {
   let candidates: IMKCandidates
   //! @brief  입력기가 inputText: 문맥에 있는지 여부를 저장
   let io: IOKitty
+  /// 한영 전환 시 커서 옆에 입력 모드를 보여주는 표시기
+  var modeIndicator: InputModeIndicator = CaretInputModeIndicator()
 
   convenience init() {
     let bundle = Bundle.main

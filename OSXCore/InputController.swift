@@ -39,6 +39,11 @@ enum ChangeLayout {
   case hangul
   case roman
   case search
+
+  /// 전환할 때 커서 옆에 입력 모드를 표시할지 여부.
+  var showsIndicator: Bool {
+    return self == .toggleByRightKey
+  }
 }
 
 enum InputEvent {
@@ -50,6 +55,8 @@ public class InputController: IMKInputController {
   var receiver: InputReceiver!
   var lastFlags = NSEvent.ModifierFlags(rawValue: 0)
   var updating = false
+  /// Shift를 누르고 있어 대문자 표시가 떠 있는 상태
+  private var showsShiftIndicator = false
 
   override init!(server: IMKServer, delegate: Any!, client inputClient: Any) {
     super.init(server: server, delegate: delegate, client: inputClient)
@@ -84,6 +91,31 @@ public class InputController: IMKInputController {
     #endif
   }
 
+  /// 로마자 상태에서 Shift를 누르는 동안 대문자를, 떼면 소문자를 표시한다.
+  func updateShiftIndicator(
+    changed: NSEvent.ModifierFlags, modifiers: NSEvent.ModifierFlags, client: IMKTextInput
+  ) {
+    let indicator = InputMethodServer.shared.modeIndicator
+    let pressed = modifiers.contains(.shift)
+    // Caps Lock이 켜져 있으면 Shift를 눌러도 대소문자가 바뀌지 않는다.
+    let available =
+      Configuration.shared.showsInputModeIndicator
+      && receiver.composer.delegate is RomanComposer
+      && modifiers.isDisjoint(with: [.command, .control, .option, .capsLock])
+
+    if available, pressed, changed.contains(.shift) {
+      showsShiftIndicator = true
+      indicator.show(.romanUppercase, held: true, client: client)
+    } else if showsShiftIndicator, !available || !pressed {
+      showsShiftIndicator = false
+      if available {
+        indicator.show(.romanLowercase, held: false, client: client)
+      } else {
+        indicator.hide()
+      }
+    }
+  }
+
   #if DEBUG
     override public func responds(to aSelector: Selector) -> Bool {
       let r = super.responds(to: aSelector)
@@ -116,6 +148,12 @@ extension InputController {  // IMKServerInputHandleEvent
 
     switch event.type {
     case .keyDown:
+      if showsShiftIndicator {
+        // 입력으로 움직인 커서를 따라간다.
+        InputMethodServer.shared.modeIndicator.show(.romanUppercase, held: true, client: client)
+      } else {
+        InputMethodServer.shared.modeIndicator.hide()
+      }
       guard let keyCode = KeyCode(rawValue: Int(event.keyCode)) else {
         return false
       }
@@ -158,6 +196,7 @@ extension InputController {  // IMKServerInputHandleEvent
         event, -1, event.modifierFlags.rawValue, client.bundleIdentifier() ?? "(no client bundle)")
       let changed = lastFlags.symmetricDifference(event.modifierFlags)
       lastFlags = event.modifierFlags
+      updateShiftIndicator(changed: changed, modifiers: lastFlags, client: client)
 
       if changed.contains(.capsLock), Configuration.shared.enableCapslockToToggleInputMode {
         if InputMethodServer.shared.io.capsLockTriggered {
@@ -215,6 +254,12 @@ extension InputController {  // IMKStateSetting
 
   public override func deactivateServer(_ sender: Any!) {
     dlog(true, "server deactivating")
+    // 다른 앱으로 옮긴 뒤 Shift를 떼면 알 수 없으므로 여기서 정리한다.
+    lastFlags.remove(.shift)
+    if showsShiftIndicator {
+      showsShiftIndicator = false
+      InputMethodServer.shared.modeIndicator.hide()
+    }
     if responds(to: #selector(commitComposition(_:))) {
       self.commitComposition(sender)
     }

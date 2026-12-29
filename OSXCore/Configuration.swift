@@ -43,6 +43,8 @@ enum ConfigurationName {
   public static let hangulForceStrictCombinationRule = "HangulForceStrictCombinationRule"
   /// 우측 키로 언어 전환
   public static let rightToggleKey = "RightToggleKey"
+  /// 우측 키로 전환하거나 Shift를 누를 때 커서 옆에 입력 모드 표시
+  public static let showsInputModeIndicator = "ShowsInputModeIndicator"
 
   /// 업데이트 알림 받기
   public static let updateNotification = "UpdateNotification"
@@ -102,6 +104,7 @@ public class Configuration: UserDefaults {
       ConfigurationName.hangulDeferredSymbolCommit: false,
       ConfigurationName.hangulForceStrictCombinationRule: false,
       ConfigurationName.rightToggleKey: kHIDUsage_KeyboardRightAlt,
+      ConfigurationName.showsInputModeIndicator: true,
 
       ConfigurationName.updateNotification: true,
       ConfigurationName.updateNotificationExperimental: false,
@@ -265,6 +268,16 @@ public class Configuration: UserDefaults {
     }
     set {
       set(newValue, forKey: ConfigurationName.rightToggleKey)
+    }
+  }
+
+  /// 우측 키로 전환하거나 Shift를 누를 때 커서 옆에 입력 모드 표시
+  public var showsInputModeIndicator: Bool {
+    get {
+      bool(forKey: ConfigurationName.showsInputModeIndicator)
+    }
+    set {
+      set(newValue, forKey: ConfigurationName.showsInputModeIndicator)
     }
   }
 
